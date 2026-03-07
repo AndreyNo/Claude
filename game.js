@@ -41,14 +41,49 @@ const player = {
 
 // ─── Input ────────────────────────────────────────────────────────────────────
 const keys = {};
+
+// Focus canvas so Safari receives keyboard events
+canvas.setAttribute('tabindex', '0');
+canvas.focus();
+window.addEventListener('click', () => canvas.focus());
+
+canvas.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (['Space','ArrowLeft','ArrowRight','ArrowUp'].includes(e.code)) {
+    e.preventDefault();
+  }
+});
+canvas.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// Fallback: also listen on window
 window.addEventListener('keydown', e => {
   keys[e.code] = true;
-  // prevent page scroll on space / arrows
   if (['Space','ArrowLeft','ArrowRight','ArrowUp'].includes(e.code)) {
     e.preventDefault();
   }
 });
 window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ─── On-screen buttons ────────────────────────────────────────────────────────
+function makeBtn(label, code, style) {
+  const btn = document.createElement('button');
+  btn.textContent = label;
+  btn.style.cssText = `position:fixed;bottom:${style.bottom};${style.side}:${style.sideVal};
+    width:64px;height:64px;font-size:24px;border-radius:50%;border:none;
+    background:rgba(255,255,255,0.25);color:#fff;cursor:pointer;
+    -webkit-user-select:none;user-select:none;touch-action:none;`;
+  const down = e => { e.preventDefault(); keys[code] = true; };
+  const up   = e => { e.preventDefault(); keys[code] = false; };
+  btn.addEventListener('mousedown',  down);
+  btn.addEventListener('touchstart', down, { passive: false });
+  btn.addEventListener('mouseup',    up);
+  btn.addEventListener('touchend',   up);
+  btn.addEventListener('mouseleave', up);
+  document.body.appendChild(btn);
+}
+makeBtn('◀', 'ArrowLeft',  { bottom: '24px', side: 'left',  sideVal: '24px' });
+makeBtn('▶', 'ArrowRight', { bottom: '24px', side: 'left',  sideVal: '100px' });
+makeBtn('▲', 'Space',      { bottom: '24px', side: 'right', sideVal: '24px' });
 
 // ─── AABB collision helper ────────────────────────────────────────────────────
 function overlaps(a, b) {
