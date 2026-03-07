@@ -269,9 +269,18 @@ const WANDS = [
   { name: 'Палочка Легенды',   cost: 100, range: 120, color: '#ffd700', glow: 'rgba(255,215,0,0.7)',   cooldown: 1500, abilityName: 'Молния'          },
 ];
 
-// ─── Destructible state (persists across room visits) ────────────────────────
-const roomBoxDestroyed    = rooms.map(r => r.boxes.map(() => false));
-const roomStatueDestroyed = rooms.map(r => r.statues.map(() => false));
+// ─── Destructible object HP ───────────────────────────────────────────────────
+const BOX_MAX_HP         = 150;
+const STATUE_MAX_HP      = 300;
+const VICTORY_THRESHOLD  = 0.6; // 60% of palace destroyed = win
+
+const roomBoxHp    = rooms.map(r => r.boxes.map(()   => ({ hp: BOX_MAX_HP,    maxHp: BOX_MAX_HP    })));
+const roomStatueHp = rooms.map(r => r.statues.map(() => ({ hp: STATUE_MAX_HP, maxHp: STATUE_MAX_HP })));
+
+const palaceTotalObjects = rooms.reduce((s, r) => s + r.boxes.length + r.statues.length, 0);
+let palaceDestroyedCount = 0;
+let gameTimer = 25 * 60 * 60; // 25 minutes at 60 fps
+let gameWon   = false;
 
 // ─── NPC Config ───────────────────────────────────────────────────────────────
 const NPC_CFG = {
@@ -417,6 +426,18 @@ function damageNPC(npc, amount) {
   }
 }
 
+// ─── Object damage (boxes / statues) ─────────────────────────────────────────
+function damageObject(roomIdx, type, objIdx, amount) {
+  const arr = type === 'box' ? roomBoxHp[roomIdx] : roomStatueHp[roomIdx];
+  const obj = arr[objIdx];
+  if (obj.hp <= 0) return;
+  obj.hp = Math.max(0, obj.hp - amount);
+  if (obj.hp <= 0) {
+    player.water += type === 'box' ? 5 : 10;
+    palaceDestroyedCount++;
+  }
+}
+
 // ─── Abilities ────────────────────────────────────────────────────────────────
 function fireAbility(mx, my) {
   const tier = player.wand;
@@ -452,7 +473,7 @@ function fireOrbit() {
   effects.push({
     type: 'orbit', angle: 0, radius: 58,
     life: 600, maxLife: 600, damage: 1000,
-    npcCooldowns: new Map(),
+    npcCooldowns: new Map(), objCooldowns: new Map(),
   });
 }
 
@@ -488,6 +509,16 @@ function fireLightning(mx, my) {
   }
   segs.push({ x: tx, y: ty });
   if (target) damageNPC(target, 2500);
+  // Also damage objects near the strike point
+  const room = rooms[currentRoomIndex];
+  room.boxes.forEach((b, bi) => {
+    if (Math.hypot((b.x + b.w / 2) - tx, (b.y + b.h / 2) - ty) < 120)
+      damageObject(currentRoomIndex, 'box', bi, 2500);
+  });
+  room.statues.forEach((s, si) => {
+    if (Math.hypot((s.x + s.w / 2) - tx, (s.y + s.h / 2) - ty) < 120)
+      damageObject(currentRoomIndex, 'statue', si, 2500);
+  });
   effects.push({ type: 'lightning', segs, life: 36, maxLife: 36 });
 }
 
@@ -510,6 +541,17 @@ function updateEffects() {
           }
         }
       }
+      if (!e.hit) {
+        const room = rooms[currentRoomIndex];
+        room.boxes.forEach((b, bi) => {
+          if (e.hit || roomBoxHp[currentRoomIndex][bi].hp <= 0) return;
+          if (overlaps(e, b)) { damageObject(currentRoomIndex, 'box', bi, e.damage); e.hit = true; e.life = 0; }
+        });
+        if (!e.hit) room.statues.forEach((s, si) => {
+          if (e.hit || roomStatueHp[currentRoomIndex][si].hp <= 0) return;
+          if (overlaps(e, s)) { damageObject(currentRoomIndex, 'statue', si, e.damage); e.hit = true; e.life = 0; }
+        });
+      }
     }
 
     if (e.type === 'orbit') {
@@ -523,6 +565,21 @@ function updateEffects() {
         if (cd > 0) { e.npcCooldowns.set(npc, cd - 1); continue; }
         if (overlaps(kb, npc)) { damageNPC(npc, e.damage); e.npcCooldowns.set(npc, 60); }
       }
+      const room = rooms[currentRoomIndex];
+      room.boxes.forEach((b, bi) => {
+        if (roomBoxHp[currentRoomIndex][bi].hp <= 0) return;
+        const key = `b${bi}`;
+        const cd = e.objCooldowns.get(key) || 0;
+        if (cd > 0) { e.objCooldowns.set(key, cd - 1); return; }
+        if (overlaps(kb, b)) { damageObject(currentRoomIndex, 'box', bi, e.damage); e.objCooldowns.set(key, 60); }
+      });
+      room.statues.forEach((s, si) => {
+        if (roomStatueHp[currentRoomIndex][si].hp <= 0) return;
+        const key = `s${si}`;
+        const cd = e.objCooldowns.get(key) || 0;
+        if (cd > 0) { e.objCooldowns.set(key, cd - 1); return; }
+        if (overlaps(kb, s)) { damageObject(currentRoomIndex, 'statue', si, e.damage); e.objCooldowns.set(key, 60); }
+      });
     }
 
     if (e.type === 'rain') {
@@ -534,10 +591,19 @@ function updateEffects() {
           if (!npc.hostile) continue;
           if (Math.abs((npc.x + npc.w / 2) - e.cx) < e.width / 2) damageNPC(npc, e.damage);
         }
+        const room = rooms[currentRoomIndex];
+        room.boxes.forEach((b, bi) => {
+          if (Math.abs((b.x + b.w / 2) - e.cx) < e.width / 2) damageObject(currentRoomIndex, 'box', bi, e.damage);
+        });
+        room.statues.forEach((s, si) => {
+          if (Math.abs((s.x + s.w / 2) - e.cx) < e.width / 2) damageObject(currentRoomIndex, 'statue', si, e.damage);
+        });
       }
     }
   }
 }
+
+const WAND_MELEE_DMG = [50, 100, 150, 300];
 
 function tryAttack() {
   if (player.attackTimer > 0) return;
@@ -547,19 +613,18 @@ function tryAttack() {
   const pcx   = player.x + player.w / 2;
   const pcy   = player.y + player.h / 2;
   const room  = rooms[currentRoomIndex];
+  const dmg   = WAND_MELEE_DMG[player.wand];
 
   room.boxes.forEach((b, i) => {
-    if (roomBoxDestroyed[currentRoomIndex][i]) return;
+    if (roomBoxHp[currentRoomIndex][i].hp <= 0) return;
     if (Math.hypot(b.x + b.w / 2 - pcx, b.y + b.h / 2 - pcy) < range) {
-      roomBoxDestroyed[currentRoomIndex][i] = true;
-      player.water += 5;
+      damageObject(currentRoomIndex, 'box', i, dmg);
     }
   });
   room.statues.forEach((s, i) => {
-    if (roomStatueDestroyed[currentRoomIndex][i]) return;
+    if (roomStatueHp[currentRoomIndex][i].hp <= 0) return;
     if (Math.hypot(s.x + s.w / 2 - pcx, s.y + s.h / 2 - pcy) < range) {
-      roomStatueDestroyed[currentRoomIndex][i] = true;
-      player.water += 10;
+      damageObject(currentRoomIndex, 'statue', i, dmg);
     }
   });
 }
@@ -648,8 +713,8 @@ function overlaps(a, b) {
 // ─── Resolve player vs solids ─────────────────────────────────────────────────
 function resolveCollisions() {
   const room     = rooms[currentRoomIndex];
-  const dest     = roomBoxDestroyed[currentRoomIndex];
-  const liveBoxes = room.boxes.filter((_, i) => !dest[i]);
+  const dest     = roomBoxHp[currentRoomIndex];
+  const liveBoxes = room.boxes.filter((_, i) => dest[i].hp > 0);
   const solids   = [...room.platforms, ...liveBoxes];
   player.onGround = false;
 
@@ -705,10 +770,13 @@ function restartGame() {
   currentRoomIndex       = 1;
   roomLabelTimer         = 120;
   gameOver               = false;
+  gameWon                = false;
   shopOpen               = false;
+  palaceDestroyedCount   = 0;
+  gameTimer              = 25 * 60 * 60;
   rooms.forEach((r, ri) => {
-    r.boxes.forEach((_, i)   => { roomBoxDestroyed[ri][i]    = false; });
-    r.statues.forEach((_, i) => { roomStatueDestroyed[ri][i] = false; });
+    r.boxes.forEach((_, i)   => { roomBoxHp[ri][i].hp    = BOX_MAX_HP;    });
+    r.statues.forEach((_, i) => { roomStatueHp[ri][i].hp = STATUE_MAX_HP; });
   });
   initRoomNPCs(1);
 }
@@ -795,6 +863,15 @@ function updateNPCs() {
 
 // ─── Update ───────────────────────────────────────────────────────────────────
 function update() {
+  // Timer counts down regardless of shop state, stops on game over
+  if (!gameOver) {
+    gameTimer = Math.max(0, gameTimer - 1);
+    if (gameTimer <= 0) {
+      gameWon  = palaceDestroyedCount / palaceTotalObjects >= VICTORY_THRESHOLD;
+      gameOver = true;
+    }
+  }
+
   if (gameOver || shopOpen) return;
 
   player.invincibleTimer = Math.max(0, player.invincibleTimer - 1);
@@ -888,7 +965,7 @@ function drawPlatform(p, isFloor) {
   ctx.fillRect(p.x, p.y + p.h - 3, p.w, 3);
 }
 
-function drawBox(b) {
+function drawBox(b, hpObj) {
   ctx.fillStyle = '#7a4f28';
   ctx.fillRect(b.x, b.y, b.w, b.h);
   ctx.strokeStyle = '#4a2e10';
@@ -900,9 +977,15 @@ function drawBox(b) {
   ctx.beginPath(); ctx.moveTo(b.x + b.w - 4, b.y + 4); ctx.lineTo(b.x + 4, b.y + b.h - 4); ctx.stroke();
   ctx.fillStyle = 'rgba(255,255,255,0.12)';
   ctx.fillRect(b.x, b.y, b.w, 3);
+  if (hpObj && hpObj.hp < hpObj.maxHp) {
+    const pct = hpObj.hp / hpObj.maxHp;
+    ctx.fillStyle = '#300'; ctx.fillRect(b.x, b.y - 5, b.w, 3);
+    ctx.fillStyle = pct > 0.5 ? '#4d4' : '#f84';
+    ctx.fillRect(b.x, b.y - 5, Math.floor(b.w * pct), 3);
+  }
 }
 
-function drawStatue(s) {
+function drawStatue(s, hpObj) {
   const capH  = Math.max(6,  Math.floor(s.h * 0.12));
   const baseH = Math.max(8,  Math.floor(s.h * 0.16));
   const bodyH = s.h - capH - baseH;
@@ -914,6 +997,12 @@ function drawStatue(s) {
   ctx.fillRect(s.x - 4, s.y, s.w + 8, capH);
   ctx.fillStyle = 'rgba(255,255,255,0.08)';
   ctx.fillRect(s.x, s.y + capH, 3, bodyH);
+  if (hpObj && hpObj.hp < hpObj.maxHp) {
+    const pct = hpObj.hp / hpObj.maxHp;
+    ctx.fillStyle = '#300'; ctx.fillRect(s.x - 4, s.y - 5, s.w + 8, 3);
+    ctx.fillStyle = pct > 0.5 ? '#4d4' : '#f84';
+    ctx.fillRect(s.x - 4, s.y - 5, Math.floor((s.w + 8) * pct), 3);
+  }
 }
 
 function drawDoor(side) {
@@ -1488,6 +1577,55 @@ function drawProjectiles() {
   }
 }
 
+// ─── Palace integrity + timer bar (top-center) ───────────────────────────────
+function drawPalaceHUD() {
+  const destroyed = palaceDestroyedCount / palaceTotalObjects;
+  const intact    = 1 - destroyed;
+  const totalSec  = Math.ceil(gameTimer / 60);
+  const mins      = Math.floor(totalSec / 60);
+  const secs      = totalSec % 60;
+  const timeStr   = `${mins}:${String(secs).padStart(2, '0')}`;
+  const timerUrgent = gameTimer < 60 * 60; // last minute
+
+  const bw = 280, bh = 14;
+  const bx = (canvas.width - bw) / 2;
+  const by = 8;
+
+  // Background panel
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.fillRect(bx - 60, by - 2, bw + 120, bh + 4);
+
+  // Integrity bar (left side)
+  ctx.fillStyle = '#300';
+  ctx.fillRect(bx, by, bw, bh);
+  const intactCol = intact > 0.6 ? '#88ff44' : intact > 0.3 ? '#ffaa00' : '#ff4444';
+  ctx.fillStyle = intactCol;
+  ctx.fillRect(bx, by, Math.floor(bw * intact), bh);
+  ctx.strokeStyle = 'rgba(255,255,255,0.2)'; ctx.lineWidth = 1;
+  ctx.strokeRect(bx, by, bw, bh);
+
+  // Victory threshold marker (60%)
+  const markX = bx + Math.floor(bw * (1 - VICTORY_THRESHOLD));
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(markX - 1, by - 2, 2, bh + 4);
+
+  // Labels
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = 'bold 9px monospace';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(`Дворец: ${Math.round(intact * 100)}%`, bx + bw / 2, by + bh / 2);
+
+  // Timer (right of bar)
+  ctx.textAlign = 'left'; ctx.font = `bold 11px monospace`;
+  ctx.fillStyle = timerUrgent ? '#ff4444' : '#eee';
+  ctx.fillText(timeStr, bx + bw + 8, by + bh / 2);
+
+  // Label left of bar
+  ctx.textAlign = 'right'; ctx.font = '9px monospace';
+  ctx.fillStyle = '#aaa';
+  ctx.fillText('ЦЕЛОСТНОСТЬ', bx - 4, by + bh / 2);
+}
+
 // ─── HUD (HP + Water + Wand slots + Cooldown) ────────────────────────────────
 function drawHUD() {
   const bw = 168, bh = 14, x = 12, y = 12;
@@ -1773,21 +1911,41 @@ function drawEffects() {
   }
 }
 
-// ─── Game-over overlay ────────────────────────────────────────────────────────
+// ─── Game-over / victory overlay ──────────────────────────────────────────────
 function drawGameOver() {
-  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.fillStyle = gameWon ? 'rgba(0,20,0,0.82)' : 'rgba(0,0,0,0.78)';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   ctx.textAlign    = 'center';
   ctx.textBaseline = 'middle';
 
-  ctx.font      = 'bold 56px monospace';
-  ctx.fillStyle = '#e74c3c';
-  ctx.fillText('ВЫ ПРОИГРАЛИ', canvas.width / 2, canvas.height / 2 - 34);
+  if (gameWon) {
+    ctx.font      = 'bold 52px monospace';
+    ctx.fillStyle = '#ffd700';
+    ctx.fillText('ПОБЕДА!', canvas.width / 2, canvas.height / 2 - 50);
 
-  ctx.font      = '18px monospace';
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText('Enter или клик — начать заново', canvas.width / 2, canvas.height / 2 + 18);
+    const pct = Math.round(palaceDestroyedCount / palaceTotalObjects * 100);
+    ctx.font      = '18px monospace';
+    ctx.fillStyle = '#88ff44';
+    ctx.fillText(`Дворец разрушен на ${pct}%`, canvas.width / 2, canvas.height / 2 - 8);
+  } else {
+    ctx.font      = 'bold 46px monospace';
+    ctx.fillStyle = '#e74c3c';
+    // Died by enemies or ran out of time
+    if (player.health <= 0) {
+      ctx.fillText('ВЫ ПРОИГРАЛИ', canvas.width / 2, canvas.height / 2 - 50);
+    } else {
+      ctx.fillText('ВРЕМЯ ВЫШЛО', canvas.width / 2, canvas.height / 2 - 50);
+      const pct = Math.round(palaceDestroyedCount / palaceTotalObjects * 100);
+      ctx.font      = '18px monospace';
+      ctx.fillStyle = '#ff8866';
+      ctx.fillText(`Разрушено лишь ${pct}% (нужно ${Math.round(VICTORY_THRESHOLD * 100)}%)`, canvas.width / 2, canvas.height / 2 - 8);
+    }
+  }
+
+  ctx.font      = '16px monospace';
+  ctx.fillStyle = '#aaaaaa';
+  ctx.fillText('Enter или клик — начать заново', canvas.width / 2, canvas.height / 2 + 30);
 }
 
 // ─── Render ───────────────────────────────────────────────────────────────────
@@ -1803,8 +1961,8 @@ function draw() {
   for (let i = 1; i < room.platforms.length; i++) drawPlatform(room.platforms[i], false);
   drawPlatform(room.platforms[0], true);
 
-  room.boxes.forEach((b, i)   => { if (!roomBoxDestroyed[currentRoomIndex][i])    drawBox(b);    });
-  room.statues.forEach((s, i) => { if (!roomStatueDestroyed[currentRoomIndex][i]) drawStatue(s); });
+  room.boxes.forEach((b, i)   => { const o = roomBoxHp[currentRoomIndex][i];    if (o.hp > 0) drawBox(b, o);    });
+  room.statues.forEach((s, i) => { const o = roomStatueHp[currentRoomIndex][i]; if (o.hp > 0) drawStatue(s, o); });
 
   drawEffects();
   drawNPCs();
@@ -1815,6 +1973,7 @@ function draw() {
     drawPlayer();
   }
 
+  drawPalaceHUD();
   drawHUD();
   drawRoomLabel(room);
 
