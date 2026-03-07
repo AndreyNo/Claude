@@ -261,6 +261,18 @@ const rooms = [
   },
 ];
 
+// ─── Wands ────────────────────────────────────────────────────────────────────
+const WANDS = [
+  { name: 'Палочка (обычная)', cost: 0,   range: 55,  color: '#c8a060', glow: 'rgba(200,160,96,0.5)'  },
+  { name: 'Палочка Серебра',   cost: 25,  range: 75,  color: '#80aaff', glow: 'rgba(128,170,255,0.6)' },
+  { name: 'Палочка Аметиста',  cost: 50,  range: 95,  color: '#cc66ff', glow: 'rgba(204,102,255,0.6)' },
+  { name: 'Палочка Легенды',   cost: 100, range: 120, color: '#ffd700', glow: 'rgba(255,215,0,0.7)'   },
+];
+
+// ─── Destructible state (persists across room visits) ────────────────────────
+const roomBoxDestroyed    = rooms.map(r => r.boxes.map(() => false));
+const roomStatueDestroyed = rooms.map(r => r.statues.map(() => false));
+
 // ─── NPC Config ───────────────────────────────────────────────────────────────
 const NPC_CFG = {
   sheryl:       { w:30, h:24, damage:15, hostile:true,  ranged:false, aggroRange:200, attackRange:38, attackCooldown:90,  speed:2.5, label:'Шерил'    },
@@ -348,9 +360,58 @@ const player = {
   health:          100,
   maxHealth:       100,
   invincibleTimer: 0,
+  water:           0,
+  wand:            0,
+  attackTimer:     0,
+  attackFrame:     0,
+  facing:          1,
 };
 
 let gameOver = false;
+let shopOpen = false;
+
+// ─── Shop & attack helpers ────────────────────────────────────────────────────
+function tryOpenShop() {
+  const near = npcs.find(n =>
+    n.type === 'bearTrader' &&
+    Math.abs((n.x + n.w / 2) - (player.x + player.w / 2)) < 90 &&
+    Math.abs((n.y + n.h / 2) - (player.y + player.h / 2)) < 80);
+  if (near) shopOpen = true;
+}
+
+function buyWand(tier) {
+  const wand = WANDS[tier];
+  if (player.water >= wand.cost) {
+    player.water -= wand.cost;
+    player.wand   = tier;
+    shopOpen      = false;
+  }
+}
+
+function tryAttack() {
+  if (player.attackTimer > 0) return;
+  player.attackTimer = 22;
+  player.attackFrame = 12;
+  const range = WANDS[player.wand].range;
+  const pcx   = player.x + player.w / 2;
+  const pcy   = player.y + player.h / 2;
+  const room  = rooms[currentRoomIndex];
+
+  room.boxes.forEach((b, i) => {
+    if (roomBoxDestroyed[currentRoomIndex][i]) return;
+    if (Math.hypot(b.x + b.w / 2 - pcx, b.y + b.h / 2 - pcy) < range) {
+      roomBoxDestroyed[currentRoomIndex][i] = true;
+      player.water += 5;
+    }
+  });
+  room.statues.forEach((s, i) => {
+    if (roomStatueDestroyed[currentRoomIndex][i]) return;
+    if (Math.hypot(s.x + s.w / 2 - pcx, s.y + s.h / 2 - pcy) < range) {
+      roomStatueDestroyed[currentRoomIndex][i] = true;
+      player.water += 10;
+    }
+  });
+}
 
 // ─── Input ────────────────────────────────────────────────────────────────────
 const keys = {};
@@ -364,15 +425,30 @@ window.addEventListener('click', () => {
 });
 
 canvas.addEventListener('keydown', e => {
-  keys[e.code] = true;
   if (['Space','ArrowLeft','ArrowRight','ArrowUp'].includes(e.code)) e.preventDefault();
 });
 canvas.addEventListener('keyup', e => { keys[e.code] = false; });
 
 window.addEventListener('keydown', e => {
-  keys[e.code] = true;
   if (['Space','ArrowLeft','ArrowRight','ArrowUp'].includes(e.code)) e.preventDefault();
-  if (gameOver && e.code === 'Enter') restartGame();
+
+  if (gameOver) {
+    if (e.code === 'Enter') restartGame();
+    return;
+  }
+
+  if (shopOpen) {
+    if (e.code === 'Digit1') buyWand(0);
+    if (e.code === 'Digit2') buyWand(1);
+    if (e.code === 'Digit3') buyWand(2);
+    if (e.code === 'Digit4') buyWand(3);
+    if (e.code === 'Escape') shopOpen = false;
+    return; // block movement while shop is open
+  }
+
+  keys[e.code] = true;
+  if (e.code === 'KeyE') tryOpenShop();
+  if (e.code === 'KeyF') tryAttack();
 });
 window.addEventListener('keyup', e => { keys[e.code] = false; });
 
@@ -405,8 +481,10 @@ function overlaps(a, b) {
 
 // ─── Resolve player vs solids ─────────────────────────────────────────────────
 function resolveCollisions() {
-  const room = rooms[currentRoomIndex];
-  const solids = [...room.platforms, ...room.boxes];
+  const room     = rooms[currentRoomIndex];
+  const dest     = roomBoxDestroyed[currentRoomIndex];
+  const liveBoxes = room.boxes.filter((_, i) => !dest[i]);
+  const solids   = [...room.platforms, ...liveBoxes];
   player.onGround = false;
 
   for (const s of solids) {
@@ -446,6 +524,11 @@ function damagePlayer(amount) {
 
 function restartGame() {
   player.health          = player.maxHealth;
+  player.water           = 0;
+  player.wand            = 0;
+  player.attackTimer     = 0;
+  player.attackFrame     = 0;
+  player.facing          = 1;
   player.x               = 60;
   player.y               = FLOOR_Y - PLAYER_SIZE;
   player.vx              = 0;
@@ -454,6 +537,11 @@ function restartGame() {
   currentRoomIndex       = 1;
   roomLabelTimer         = 120;
   gameOver               = false;
+  shopOpen               = false;
+  rooms.forEach((r, ri) => {
+    r.boxes.forEach((_, i)   => { roomBoxDestroyed[ri][i]    = false; });
+    r.statues.forEach((_, i) => { roomStatueDestroyed[ri][i] = false; });
+  });
   initRoomNPCs(1);
 }
 
@@ -538,9 +626,14 @@ function updateNPCs() {
 
 // ─── Update ───────────────────────────────────────────────────────────────────
 function update() {
-  if (gameOver) return;
+  if (gameOver || shopOpen) return;
 
   player.invincibleTimer = Math.max(0, player.invincibleTimer - 1);
+  player.attackTimer     = Math.max(0, player.attackTimer - 1);
+  player.attackFrame     = Math.max(0, player.attackFrame - 1);
+
+  if (player.vx > 0) player.facing =  1;
+  if (player.vx < 0) player.facing = -1;
 
   // Horizontal movement
   player.vx = 0;
@@ -734,6 +827,34 @@ function drawPlayer() {
   ctx.moveTo(tailX, y + h - 6);
   ctx.quadraticCurveTo(tailX + curlDir * 18, y + h + 4, tailX + curlDir * 12, y + h - 14);
   ctx.stroke();
+
+  // Wand (idle: small stick in hand; attacking: arc sweep)
+  const wand   = WANDS[player.wand];
+  const handX  = x + w / 2 + player.facing * (w / 2 - 2);
+  const handY  = y + h * 0.58;
+
+  if (player.attackFrame > 0) {
+    const progress  = 1 - player.attackFrame / 12;
+    const baseAngle = player.facing > 0 ? -0.6 : Math.PI + 0.6;
+    const sweepArc  = player.facing * progress * 2.4;
+    ctx.save();
+    ctx.strokeStyle = wand.color;
+    ctx.lineWidth   = 3;
+    ctx.lineCap     = 'round';
+    ctx.beginPath();
+    ctx.arc(handX, handY, 30, baseAngle, baseAngle + sweepArc, player.facing < 0);
+    ctx.stroke();
+    // Range indicator (faint)
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.lineWidth   = 1;
+    ctx.beginPath();
+    ctx.arc(x + w / 2, y + h / 2, WANDS[player.wand].range, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  } else {
+    ctx.fillStyle = wand.color;
+    ctx.fillRect(handX, handY - 2, player.facing * 12, 3);
+  }
 }
 
 // ─── NPC draw functions ───────────────────────────────────────────────────────
@@ -1143,6 +1264,20 @@ function drawNPCs() {
     ctx.fillRect(x + w / 2 - lw / 2 - 3, y - 18, lw + 6, 13);
     ctx.fillStyle = npc.hostile && aggro ? '#ff7070' : '#cccccc';
     ctx.fillText(npc.label, x + w / 2, y - 12);
+
+    // [E] prompt for bearTrader when player is close
+    if (type === 'bearTrader') {
+      const dx = Math.abs((x + w / 2) - (player.x + player.w / 2));
+      const dy = Math.abs((y + h / 2) - (player.y + player.h / 2));
+      if (dx < 90 && dy < 80) {
+        const prompt = '[E] Магазин';
+        const pw = ctx.measureText(prompt).width;
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillRect(x + w / 2 - pw / 2 - 4, y - 34, pw + 8, 14);
+        ctx.fillStyle = '#ffd700';
+        ctx.fillText(prompt, x + w / 2, y - 27);
+      }
+    }
   }
 }
 
@@ -1161,34 +1296,137 @@ function drawProjectiles() {
   }
 }
 
-// ─── Health bar ───────────────────────────────────────────────────────────────
-function drawHealthBar() {
-  const bw = 150, bh = 14, x = 12, y = 12;
+// ─── HUD (HP + Water + Wand) ──────────────────────────────────────────────────
+function drawHUD() {
+  const bw = 160, bh = 14, x = 12, y = 12;
+  const wand = WANDS[player.wand];
 
-  ctx.fillStyle = 'rgba(0,0,0,0.6)';
-  ctx.fillRect(x - 3, y - 3, bw + 6, bh + 6);
+  // Shared background
+  ctx.fillStyle = 'rgba(0,0,0,0.62)';
+  ctx.fillRect(x - 3, y - 3, bw + 6, bh * 2 + 22);
 
+  // ── HP bar ────────────────────────────────────────────────────────────────
   ctx.fillStyle = '#4a0000';
   ctx.fillRect(x, y, bw, bh);
-
   const pct   = player.health / player.maxHealth;
-  const color = pct > 0.5 ? '#2ecc71' : pct > 0.25 ? '#f39c12' : '#e74c3c';
-
-  // Flash when invincible
+  const hpCol = pct > 0.5 ? '#2ecc71' : pct > 0.25 ? '#f39c12' : '#e74c3c';
   if (player.invincibleTimer <= 0 || Math.floor(player.invincibleTimer / 6) % 2 === 0) {
-    ctx.fillStyle = color;
+    ctx.fillStyle = hpCol;
     ctx.fillRect(x, y, Math.max(0, Math.floor(bw * pct)), bh);
   }
-
   ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-  ctx.lineWidth = 1;
+  ctx.lineWidth   = 1;
   ctx.strokeRect(x, y, bw, bh);
-
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 9px monospace';
-  ctx.textAlign = 'left';
+  ctx.fillStyle   = '#fff';
+  ctx.font        = 'bold 9px monospace';
+  ctx.textAlign   = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillText(`HP  ${player.health} / ${player.maxHealth}`, x + 5, y + bh / 2);
+
+  // ── Water count ───────────────────────────────────────────────────────────
+  const wy = y + bh + 4;
+  ctx.fillStyle = '#00263a';
+  ctx.fillRect(x, wy, bw, bh);
+  ctx.strokeStyle = 'rgba(128,200,255,0.4)';
+  ctx.strokeRect(x, wy, bw, bh);
+  ctx.fillStyle   = '#80ccff';
+  ctx.font        = 'bold 9px monospace';
+  ctx.textAlign   = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`~  ВОДА  ${player.water}`, x + 5, wy + bh / 2);
+
+  // ── Wand indicator ────────────────────────────────────────────────────────
+  const qy = wy + bh + 4;
+  ctx.fillStyle = wand.color;
+  ctx.fillRect(x, qy, 8, 8);
+  ctx.fillStyle   = '#ccc';
+  ctx.font        = '8px monospace';
+  ctx.textBaseline = 'top';
+  ctx.fillText(wand.name, x + 12, qy);
+}
+
+// ─── Shop overlay ─────────────────────────────────────────────────────────────
+function drawShop() {
+  const mw = 320, mh = 246;
+  const mx = (canvas.width  - mw) / 2;
+  const my = (canvas.height - mh) / 2;
+
+  // Panel
+  ctx.fillStyle = 'rgba(8,4,0,0.93)';
+  ctx.fillRect(mx, my, mw, mh);
+  ctx.strokeStyle = '#8b5e3c';
+  ctx.lineWidth   = 2;
+  ctx.strokeRect(mx, my, mw, mh);
+  ctx.strokeStyle = 'rgba(200,160,96,0.25)';
+  ctx.lineWidth   = 1;
+  ctx.strokeRect(mx + 2, my + 2, mw - 4, mh - 4);
+
+  // Title
+  ctx.fillStyle    = '#ffd700';
+  ctx.font         = 'bold 13px monospace';
+  ctx.textAlign    = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText('МАГАЗИН ТОРГОВЦА', mx + mw / 2, my + 10);
+
+  ctx.fillStyle = '#8b5e3c';
+  ctx.fillRect(mx + 10, my + 27, mw - 20, 1);
+
+  // Items
+  WANDS.forEach((wand, i) => {
+    const iy     = my + 36 + i * 44;
+    const owned  = player.wand === i;
+    const afford = player.water >= wand.cost;
+
+    // Row background
+    ctx.fillStyle = owned ? 'rgba(139,94,60,0.35)' : 'rgba(255,255,255,0.04)';
+    ctx.fillRect(mx + 8, iy, mw - 16, 38);
+    if (owned) {
+      ctx.strokeStyle = 'rgba(255,215,0,0.55)';
+      ctx.lineWidth   = 1;
+      ctx.strokeRect(mx + 8, iy, mw - 16, 38);
+    }
+
+    // Key hint
+    ctx.fillStyle    = '#666';
+    ctx.font         = '10px monospace';
+    ctx.textAlign    = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`[${i + 1}]`, mx + 14, iy + 19);
+
+    // Colour swatch
+    ctx.fillStyle = wand.color;
+    ctx.fillRect(mx + 34, iy + 12, 12, 12);
+
+    // Name
+    ctx.fillStyle = (afford || wand.cost === 0) ? '#eee' : '#555';
+    ctx.font      = '11px monospace';
+    ctx.fillText(wand.name, mx + 54, iy + 19);
+
+    // Price (right side)
+    ctx.textAlign = 'right';
+    if (wand.cost === 0) {
+      ctx.fillStyle = '#66cc66';
+      ctx.fillText('БЕСПЛАТНО', mx + mw - 12, iy + 19);
+    } else {
+      ctx.fillStyle = afford ? '#60bbff' : '#884444';
+      ctx.fillText(`~ ${wand.cost}`, mx + mw - 12, iy + 19);
+    }
+
+    if (owned) {
+      ctx.fillStyle = '#ffd700';
+      ctx.fillText('[ТЕК]', mx + mw - 76, iy + 19);
+    }
+  });
+
+  // Footer
+  ctx.fillStyle    = '#60bbff';
+  ctx.font         = '10px monospace';
+  ctx.textAlign    = 'left';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText(`Вода: ${player.water}  ~`, mx + 12, my + mh - 8);
+  ctx.fillStyle = '#555';
+  ctx.textAlign = 'right';
+  ctx.fillText('1–4 купить  |  Esc закрыть', mx + mw - 12, my + mh - 8);
 }
 
 // ─── Game-over overlay ────────────────────────────────────────────────────────
@@ -1221,8 +1459,8 @@ function draw() {
   for (let i = 1; i < room.platforms.length; i++) drawPlatform(room.platforms[i], false);
   drawPlatform(room.platforms[0], true);
 
-  for (const b of room.boxes)   drawBox(b);
-  for (const s of room.statues) drawStatue(s);
+  room.boxes.forEach((b, i)   => { if (!roomBoxDestroyed[currentRoomIndex][i])    drawBox(b);    });
+  room.statues.forEach((s, i) => { if (!roomStatueDestroyed[currentRoomIndex][i]) drawStatue(s); });
 
   drawNPCs();
   drawProjectiles();
@@ -1232,10 +1470,11 @@ function draw() {
     drawPlayer();
   }
 
-  drawHealthBar();
+  drawHUD();
   drawRoomLabel(room);
 
-  if (gameOver) drawGameOver();
+  if (shopOpen)  drawShop();
+  if (gameOver)  drawGameOver();
 }
 
 // ─── Game loop ────────────────────────────────────────────────────────────────
