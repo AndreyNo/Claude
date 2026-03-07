@@ -13,8 +13,6 @@ const FLOOR_H     = 30;
 const FLOOR_Y     = canvas.height - FLOOR_H; // 420
 
 // ─── Room definitions ────────────────────────────────────────────────────────
-// Each room: { name, bgTop, bgBot, platforms, boxes, statues, hasDoorLeft, hasDoorRight }
-// boxes are collidable crates; statues are decorative pillars.
 function mkFloor() { return { x: 0, y: FLOOR_Y, w: canvas.width, h: FLOOR_H }; }
 
 const rooms = [
@@ -263,8 +261,66 @@ const rooms = [
   },
 ];
 
+// ─── NPC Config ───────────────────────────────────────────────────────────────
+const NPC_CFG = {
+  sheryl:       { w:30, h:24, damage:15, hostile:true,  ranged:false, aggroRange:200, attackRange:38, attackCooldown:90,  speed:2.5, label:'Шерил'    },
+  hungryNikita: { w:24, h:34, damage:20, hostile:true,  ranged:false, aggroRange:250, attackRange:38, attackCooldown:80,  speed:2.2, label:'Никита'    },
+  guard:        { w:28, h:36, damage:5,  hostile:true,  ranged:false, aggroRange:170, attackRange:42, attackCooldown:120, speed:1.5, label:'Охранник'  },
+  killer:       { w:28, h:36, damage:25, hostile:true,  ranged:true,  aggroRange:320, attackRange:300,attackCooldown:110, speed:0.8, label:'Киллер'    },
+  frog:         { w:26, h:22, damage:0,  hostile:false, ranged:false, aggroRange:0,   attackRange:0,  attackCooldown:0,   speed:0,   label:'Лягушка'   },
+  bearTrader:   { w:36, h:40, damage:0,  hostile:false, ranged:false, aggroRange:0,   attackRange:0,  attackCooldown:0,   speed:0,   label:'Торговец'  },
+};
+
+// ─── Room NPC definitions ─────────────────────────────────────────────────────
+const ROOM_NPC_DEFS = [
+  [{ type:'sheryl',       x:580 }],
+  [{ type:'guard',        x:430 }],
+  [{ type:'bearTrader',   x:400 }],
+  [{ type:'killer',       x:540 }],
+  [{ type:'frog',         x:310 }, { type:'sheryl',       x:610 }],
+  [{ type:'guard',        x:320 }, { type:'killer',       x:660 }],
+  [{ type:'hungryNikita', x:400 }],
+  [{ type:'killer',       x:520 }],
+  [{ type:'frog',         x:390 }],
+  [{ type:'killer',       x:610 }, { type:'hungryNikita', x:190 }],
+];
+
+// ─── NPC state ────────────────────────────────────────────────────────────────
+let npcs        = [];
+let projectiles = [];
+
+function createNPC(def) {
+  const cfg = NPC_CFG[def.type];
+  return {
+    type:           def.type,
+    x:              def.x,
+    y:              FLOOR_Y - cfg.h,
+    w:              cfg.w,
+    h:              cfg.h,
+    damage:         cfg.damage,
+    hostile:        cfg.hostile,
+    ranged:         cfg.ranged || false,
+    aggroRange:     cfg.aggroRange,
+    attackRange:    cfg.attackRange,
+    attackCooldown: cfg.attackCooldown,
+    speed:          cfg.speed,
+    label:          cfg.label,
+    vx:             0,
+    attackTimer:    0,
+    aggro:          false,
+    facing:         1,
+    animTimer:      0,
+    shoutTimer:     0,
+  };
+}
+
+function initRoomNPCs(idx) {
+  npcs        = (ROOM_NPC_DEFS[idx] || []).map(createNPC);
+  projectiles = [];
+}
+
 // ─── Room state ───────────────────────────────────────────────────────────────
-let currentRoomIndex = 1; // start in Холл
+let currentRoomIndex = 1;
 let roomLabelTimer   = 120;
 
 function enterRoom(newIndex, fromLeft) {
@@ -275,27 +331,37 @@ function enterRoom(newIndex, fromLeft) {
   player.vx = 0;
   player.vy = 0;
   player.onGround = false;
+  initRoomNPCs(newIndex);
 }
 
 // ─── Player ───────────────────────────────────────────────────────────────────
 const player = {
-  x: 60,
-  y: FLOOR_Y - PLAYER_SIZE,
-  w: PLAYER_SIZE,
-  h: PLAYER_SIZE,
-  vx: 0,
-  vy: 0,
-  onGround:   false,
-  blinkTimer: 0,
-  blinking:   false,
+  x:               60,
+  y:               FLOOR_Y - PLAYER_SIZE,
+  w:               PLAYER_SIZE,
+  h:               PLAYER_SIZE,
+  vx:              0,
+  vy:              0,
+  onGround:        false,
+  blinkTimer:      0,
+  blinking:        false,
+  health:          100,
+  maxHealth:       100,
+  invincibleTimer: 0,
 };
+
+let gameOver = false;
 
 // ─── Input ────────────────────────────────────────────────────────────────────
 const keys = {};
 
 canvas.setAttribute('tabindex', '0');
 canvas.focus();
-window.addEventListener('click', () => canvas.focus());
+
+window.addEventListener('click', () => {
+  if (gameOver) restartGame();
+  else canvas.focus();
+});
 
 canvas.addEventListener('keydown', e => {
   keys[e.code] = true;
@@ -306,6 +372,7 @@ canvas.addEventListener('keyup', e => { keys[e.code] = false; });
 window.addEventListener('keydown', e => {
   keys[e.code] = true;
   if (['Space','ArrowLeft','ArrowRight','ArrowUp'].includes(e.code)) e.preventDefault();
+  if (gameOver && e.code === 'Enter') restartGame();
 });
 window.addEventListener('keyup', e => { keys[e.code] = false; });
 
@@ -336,7 +403,7 @@ function overlaps(a, b) {
          a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
-// ─── Resolve player vs solids ────────────────────────────────────────────────
+// ─── Resolve player vs solids ─────────────────────────────────────────────────
 function resolveCollisions() {
   const room = rooms[currentRoomIndex];
   const solids = [...room.platforms, ...room.boxes];
@@ -369,8 +436,112 @@ function resolveCollisions() {
   }
 }
 
+// ─── Damage & restart ─────────────────────────────────────────────────────────
+function damagePlayer(amount) {
+  if (player.invincibleTimer > 0) return;
+  player.health = Math.max(0, player.health - amount);
+  player.invincibleTimer = 90;
+  if (player.health <= 0) gameOver = true;
+}
+
+function restartGame() {
+  player.health          = player.maxHealth;
+  player.x               = 60;
+  player.y               = FLOOR_Y - PLAYER_SIZE;
+  player.vx              = 0;
+  player.vy              = 0;
+  player.invincibleTimer = 0;
+  currentRoomIndex       = 1;
+  roomLabelTimer         = 120;
+  gameOver               = false;
+  initRoomNPCs(1);
+}
+
+// ─── Update NPCs ──────────────────────────────────────────────────────────────
+function updateNPCs() {
+  for (const npc of npcs) {
+    npc.attackTimer = Math.max(0, npc.attackTimer - 1);
+    npc.shoutTimer  = Math.max(0, npc.shoutTimer  - 1);
+    npc.animTimer++;
+
+    if (!npc.hostile) {
+      if (npc.type === 'frog' && npc.animTimer % 90 === 0) {
+        npc.vx = (Math.random() < 0.5 ? -1 : 1) * (Math.random() * 1.5 + 0.5);
+      }
+      npc.x += npc.vx;
+      npc.vx *= 0.92;
+      npc.x = Math.max(20, Math.min(canvas.width - npc.w - 20, npc.x));
+      continue;
+    }
+
+    const pcx  = player.x + player.w / 2;
+    const pcy  = player.y + player.h / 2;
+    const ncx  = npc.x + npc.w / 2;
+    const ncy  = npc.y + npc.h / 2;
+    const dx   = pcx - ncx;
+    const dy   = pcy - ncy;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+
+    npc.aggro  = dist < npc.aggroRange;
+    if (dx !== 0) npc.facing = dx > 0 ? 1 : -1;
+
+    if (npc.aggro) {
+      if (npc.ranged) {
+        // Back off if player too close
+        if (Math.abs(dx) < 120) npc.x -= npc.facing * npc.speed;
+        // Shoot horizontally
+        if (Math.abs(dx) < npc.attackRange && npc.attackTimer === 0) {
+          npc.attackTimer = npc.attackCooldown;
+          projectiles.push({
+            x:      npc.facing > 0 ? npc.x + npc.w : npc.x - 12,
+            y:      ncy - 4,
+            vx:     npc.facing * 7,
+            vy:     0,
+            w:      12, h: 5,
+            damage: npc.damage,
+          });
+        }
+      } else {
+        // Move toward player
+        if (dist > npc.attackRange) {
+          npc.x += npc.facing * npc.speed;
+        } else if (npc.attackTimer === 0) {
+          if (npc.type === 'guard') npc.shoutTimer = 50;
+          damagePlayer(npc.damage);
+          npc.attackTimer = npc.attackCooldown;
+        }
+      }
+    } else {
+      // Idle patrol
+      if (npc.animTimer % 120 === 0) npc.facing *= -1;
+      npc.x += npc.facing * Math.min(npc.speed * 0.4, 1);
+    }
+
+    npc.x = Math.max(10, Math.min(canvas.width - npc.w - 10, npc.x));
+  }
+
+  // Update projectiles
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const p = projectiles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    if (p.x < -20 || p.x > canvas.width + 20) {
+      projectiles.splice(i, 1);
+      continue;
+    }
+    if (overlaps(player, p)) {
+      damagePlayer(p.damage);
+      projectiles.splice(i, 1);
+    }
+  }
+}
+
 // ─── Update ───────────────────────────────────────────────────────────────────
 function update() {
+  if (gameOver) return;
+
+  player.invincibleTimer = Math.max(0, player.invincibleTimer - 1);
+
   // Horizontal movement
   player.vx = 0;
   if (keys['ArrowLeft']  || keys['KeyA']) player.vx = -SPEED;
@@ -420,6 +591,8 @@ function update() {
     player.blinking = true;
     if (player.blinkTimer > 190) { player.blinking = false; player.blinkTimer = 0; }
   }
+
+  updateNPCs();
 }
 
 // ─── Draw helpers ─────────────────────────────────────────────────────────────
@@ -457,12 +630,10 @@ function drawBox(b) {
   ctx.strokeStyle = '#4a2e10';
   ctx.lineWidth = 2;
   ctx.strokeRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2);
-  // X cross
   ctx.strokeStyle = '#4a2e10';
   ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(b.x + 4, b.y + 4); ctx.lineTo(b.x + b.w - 4, b.y + b.h - 4); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(b.x + b.w - 4, b.y + 4); ctx.lineTo(b.x + 4, b.y + b.h - 4); ctx.stroke();
-  // top highlight
   ctx.fillStyle = 'rgba(255,255,255,0.12)';
   ctx.fillRect(b.x, b.y, b.w, 3);
 }
@@ -471,16 +642,12 @@ function drawStatue(s) {
   const capH  = Math.max(6,  Math.floor(s.h * 0.12));
   const baseH = Math.max(8,  Math.floor(s.h * 0.16));
   const bodyH = s.h - capH - baseH;
-  // base
   ctx.fillStyle = '#4a4a4a';
   ctx.fillRect(s.x - 4, s.y + capH + bodyH, s.w + 8, baseH);
-  // body
   ctx.fillStyle = '#686868';
   ctx.fillRect(s.x, s.y + capH, s.w, bodyH);
-  // cap
   ctx.fillStyle = '#555';
   ctx.fillRect(s.x - 4, s.y, s.w + 8, capH);
-  // side highlight
   ctx.fillStyle = 'rgba(255,255,255,0.08)';
   ctx.fillRect(s.x, s.y + capH, 3, bodyH);
 }
@@ -489,14 +656,11 @@ function drawDoor(side) {
   const dw = 18, dh = 68;
   const x  = side === 'left' ? 0 : canvas.width - dw;
   const y  = FLOOR_Y - dh;
-  // frame
   ctx.fillStyle = '#a06010';
   ctx.fillRect(x, y - 6, dw, dh + 6);
-  // opening
   const ox = side === 'left' ? x + 4 : x;
   ctx.fillStyle = '#0a0a0a';
   ctx.fillRect(ox, y, dw - 4, dh - 4);
-  // glow
   ctx.fillStyle = 'rgba(255, 190, 40, 0.12)';
   ctx.fillRect(x, y, dw, dh);
 }
@@ -506,7 +670,6 @@ function drawRoomLabel(room) {
   const alpha = Math.min(1, roomLabelTimer / 30);
   ctx.save();
   ctx.globalAlpha = alpha;
-  const text = `${currentRoomIndex === 0 ? '🏚 ' : ''}${room.name}`;
   ctx.font = 'bold 15px monospace';
   const tw = ctx.measureText(room.name).width;
   ctx.fillStyle = 'rgba(0,0,0,0.55)';
@@ -522,18 +685,15 @@ function drawRoomLabel(room) {
 function drawPlayer() {
   const { x, y, w, h } = player;
 
-  // shadow
   ctx.fillStyle = 'rgba(0,0,0,0.3)';
   ctx.fillRect(x + 4, y + h - 4, w, 8);
 
-  // body
   const bodyGrad = ctx.createLinearGradient(x, y, x + w, y + h);
   bodyGrad.addColorStop(0, '#f5a623');
   bodyGrad.addColorStop(1, '#d4880f');
   ctx.fillStyle = bodyGrad;
   ctx.fillRect(x, y, w, h);
 
-  // ears
   ctx.fillStyle = '#f5a623';
   ctx.fillRect(x + 4, y - 7, 8, 8);
   ctx.fillRect(x + w - 12, y - 7, 8, 8);
@@ -541,7 +701,6 @@ function drawPlayer() {
   ctx.fillRect(x + 6, y - 5, 4, 5);
   ctx.fillRect(x + w - 10, y - 5, 4, 5);
 
-  // eyes
   const eyeY = player.blinking ? y + 11 : y + 9;
   const eyeH = player.blinking ? 2 : 7;
   ctx.fillStyle = '#fff';
@@ -556,11 +715,9 @@ function drawPlayer() {
     ctx.fillRect(x + w - 9, y + 12, 1, 1);
   }
 
-  // nose
   ctx.fillStyle = '#e25555';
   ctx.fillRect(x + w / 2 - 3, y + 20, 6, 4);
 
-  // whiskers
   ctx.strokeStyle = 'rgba(255,255,255,0.6)';
   ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(x + 2, y + 22); ctx.lineTo(x - 10, y + 20); ctx.stroke();
@@ -568,7 +725,6 @@ function drawPlayer() {
   ctx.beginPath(); ctx.moveTo(x + w - 2, y + 22); ctx.lineTo(x + w + 10, y + 20); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(x + w - 2, y + 24); ctx.lineTo(x + w + 10, y + 26); ctx.stroke();
 
-  // tail
   ctx.strokeStyle = '#f5a623';
   ctx.lineWidth = 3;
   ctx.lineCap = 'round';
@@ -580,6 +736,478 @@ function drawPlayer() {
   ctx.stroke();
 }
 
+// ─── NPC draw functions ───────────────────────────────────────────────────────
+function drawSheryl(x, y, w, h, facing, t) {
+  ctx.save();
+  ctx.translate(x + w / 2, y);
+  if (facing < 0) ctx.scale(-1, 1);
+  const hw = w / 2;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.fillRect(-hw, h - 2, w, 4);
+
+  // Tail (wag)
+  const wag = Math.sin(t * 0.15) * 8;
+  ctx.strokeStyle = '#8B4513';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-hw + 2, h - 8);
+  ctx.quadraticCurveTo(-hw - 12, h - 18 + wag, -hw - 6, h - 30 + wag);
+  ctx.stroke();
+
+  // Body
+  ctx.fillStyle = '#a0522d';
+  ctx.fillRect(-hw + 2, 10, w - 4, h - 16);
+
+  // Head
+  ctx.fillStyle = '#b06030';
+  ctx.fillRect(hw - 15, 2, 15, 14);
+
+  // Floppy ear
+  ctx.fillStyle = '#7a3c1a';
+  ctx.fillRect(hw - 13, -3, 7, 12);
+  ctx.fillRect(hw - 7, -1, 8, 10);
+
+  // Legs (animated)
+  const la = Math.floor(t / 8) % 2;
+  ctx.fillStyle = '#7a3c1a';
+  ctx.fillRect(-hw + 3,  h - 8 + la,        5, 8 - la);
+  ctx.fillRect(-hw + 10, h - 8 + (1 - la),  5, 8 - (1 - la));
+  ctx.fillRect(hw - 15,  h - 8 + (1 - la),  5, 8 - (1 - la));
+  ctx.fillRect(hw - 8,   h - 8 + la,        5, 8 - la);
+
+  // Eye
+  ctx.fillStyle = '#111';
+  ctx.fillRect(hw - 9, 5, 3, 3);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(hw - 8, 5, 1, 1);
+
+  // Nose
+  ctx.fillStyle = '#333';
+  ctx.fillRect(hw - 4, 11, 4, 3);
+
+  // Tongue
+  ctx.fillStyle = '#ff6060';
+  ctx.fillRect(hw - 5, 13, 4, 4);
+
+  ctx.restore();
+}
+
+function drawHungryNikita(x, y, w, h, facing, t) {
+  ctx.save();
+  ctx.translate(x + w / 2, y);
+  if (facing < 0) ctx.scale(-1, 1);
+  const hw = w / 2;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.fillRect(-hw, h - 2, w, 4);
+
+  // Legs
+  const la = Math.floor(t / 10) % 2;
+  ctx.fillStyle = '#3a5080';
+  ctx.fillRect(-hw + 2,  h - 14 + la * 2,        7, 14 - la * 2);
+  ctx.fillRect(hw - 9,   h - 14 + (1 - la) * 2,  7, 14 - (1 - la) * 2);
+
+  // Body
+  ctx.fillStyle = '#b03030';
+  ctx.fillRect(-hw + 2, 14, w - 4, h - 26);
+
+  // Arms (flailing)
+  const armSway = Math.sin(t * 0.12) * 5;
+  ctx.fillStyle = '#f0c090';
+  ctx.fillRect(-hw - 3, 15 + armSway,  5, 13);
+  ctx.fillRect(hw - 2,  15 - armSway,  5, 13);
+
+  // Neck
+  ctx.fillStyle = '#f0c090';
+  ctx.fillRect(-2, 10, 4, 6);
+
+  // Head
+  ctx.fillStyle = '#f0c090';
+  ctx.fillRect(-hw + 2, 0, w - 4, 13);
+
+  // Messy hair
+  ctx.fillStyle = '#5a2810';
+  ctx.fillRect(-hw, -5, w, 7);
+  ctx.fillRect(-hw - 2, -3, 6, 6);
+  ctx.fillRect(hw - 4,  -3, 6, 6);
+  ctx.fillRect(-hw + 4, -8, 5, 6);
+  ctx.fillRect(hw - 8,  -7, 5, 5);
+
+  // Eyes (wide, hungry)
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(-hw + 4, 2, 7, 6);
+  ctx.fillRect(hw - 11, 2, 7, 6);
+  ctx.fillStyle = '#111';
+  ctx.fillRect(-hw + 6, 3, 3, 4);
+  ctx.fillRect(hw - 9,  3, 3, 4);
+  ctx.fillStyle = '#880000';
+  ctx.fillRect(-hw + 7, 4, 2, 2);
+  ctx.fillRect(hw - 8,  4, 2, 2);
+
+  // Open mouth
+  ctx.fillStyle = '#600';
+  ctx.fillRect(-3, 9, 6, 4);
+  ctx.fillStyle = '#ff8080';
+  ctx.fillRect(-2, 10, 4, 2);
+
+  ctx.restore();
+}
+
+function drawGuard(x, y, w, h, facing, aggro, shoutTimer) {
+  ctx.save();
+  ctx.translate(x + w / 2, y);
+  if (facing < 0) ctx.scale(-1, 1);
+  const hw = w / 2;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.fillRect(-hw, h - 2, w, 4);
+
+  // Boots
+  ctx.fillStyle = '#222244';
+  ctx.fillRect(-hw + 2,  h - 14, 8, 14);
+  ctx.fillRect(hw - 10,  h - 14, 8, 14);
+
+  // Body (uniform)
+  ctx.fillStyle = '#2255aa';
+  ctx.fillRect(-hw + 1, 12, w - 2, h - 24);
+
+  // Belt
+  ctx.fillStyle = '#aa8822';
+  ctx.fillRect(-hw + 1, h - 16, w - 2, 4);
+
+  // Badge
+  ctx.fillStyle = '#ffd700';
+  ctx.fillRect(hw - 12, 16, 8, 6);
+  ctx.fillStyle = '#ffaa00';
+  ctx.fillRect(hw - 11, 17, 6, 4);
+
+  // Arms
+  ctx.fillStyle = '#2255aa';
+  ctx.fillRect(-hw - 3, 13, 5, 14);
+  ctx.fillRect(hw - 2,  13, 5, 14);
+
+  // Neck
+  ctx.fillStyle = '#f0c090';
+  ctx.fillRect(-2, 8, 4, 6);
+
+  // Head
+  ctx.fillStyle = '#f0c090';
+  ctx.fillRect(-hw + 3, 2, w - 6, 10);
+
+  // Helmet
+  ctx.fillStyle = '#1133aa';
+  ctx.fillRect(-hw + 1, -2, w - 2, 8);
+  ctx.fillRect(-hw - 1, 1,  w + 2, 4);
+  ctx.fillStyle = 'rgba(255,255,255,0.15)';
+  ctx.fillRect(-hw + 3, -1, 5, 4);
+
+  // Eyes
+  ctx.fillStyle = aggro ? '#ff4444' : '#334466';
+  ctx.fillRect(-hw + 6, 4, 4, 4);
+  ctx.fillRect(hw - 10, 4, 4, 4);
+
+  ctx.restore();
+
+  // Speech bubble drawn in world space (no flip issue)
+  if (shoutTimer > 0) {
+    const alpha = Math.min(1, shoutTimer / 50);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const bx = facing > 0 ? x + w + 4 : x - 60;
+    const by = y - 20;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(bx, by, 56, 18);
+    // Pointer triangle
+    ctx.beginPath();
+    if (facing > 0) {
+      ctx.moveTo(bx, by + 6);
+      ctx.lineTo(bx - 6, by + 9);
+      ctx.lineTo(bx, by + 12);
+    } else {
+      ctx.moveTo(bx + 56, by + 6);
+      ctx.lineTo(bx + 62, by + 9);
+      ctx.lineTo(bx + 56, by + 12);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#222';
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('СТОП!', bx + 28, by + 9);
+    ctx.restore();
+  }
+}
+
+function drawKiller(x, y, w, h, facing, aggro) {
+  ctx.save();
+  ctx.translate(x + w / 2, y);
+  if (facing < 0) ctx.scale(-1, 1);
+  const hw = w / 2;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.fillRect(-hw, h - 2, w, 4);
+
+  // Legs
+  ctx.fillStyle = '#1a1a1a';
+  ctx.fillRect(-hw + 2,  h - 14, 8, 14);
+  ctx.fillRect(hw - 10,  h - 14, 8, 14);
+
+  // Coat
+  ctx.fillStyle = '#222222';
+  ctx.fillRect(-hw, 10, w, h - 22);
+  ctx.fillStyle = '#2a2a2a';
+  ctx.fillRect(-hw, 10, 5, h - 22);
+
+  // Gun arm
+  ctx.fillStyle = '#1a1a1a';
+  ctx.fillRect(hw - 2,  16, 8, 5);
+  ctx.fillStyle = '#666';
+  ctx.fillRect(hw + 4,  16, 14, 4);
+  ctx.fillStyle = '#444';
+  ctx.fillRect(hw + 3,  18, 6,  8);
+
+  // Other arm
+  ctx.fillStyle = '#1a1a1a';
+  ctx.fillRect(-hw - 6, 16, 8, 5);
+
+  // Head
+  ctx.fillStyle = '#1a1a1a';
+  ctx.fillRect(-hw + 2, 2, w - 4, 12);
+
+  // Hat brim
+  ctx.fillStyle = '#111';
+  ctx.fillRect(-hw, 1, w, 4);
+  // Hat top
+  ctx.fillRect(-hw + 3, -7, w - 6, 10);
+
+  // Eyes (glow red when aggro)
+  ctx.fillStyle = aggro ? '#ff2222' : '#660000';
+  ctx.fillRect(-hw + 5, 5, 5, 3);
+  ctx.fillRect(hw - 10, 5, 5, 3);
+  if (aggro) {
+    ctx.fillStyle = 'rgba(255,0,0,0.2)';
+    ctx.fillRect(-hw + 3, 3, w - 6, 8);
+  }
+
+  ctx.restore();
+}
+
+function drawFrog(x, y, w, h, t) {
+  ctx.save();
+  ctx.translate(x + w / 2, y);
+  const hw = w / 2;
+  const bob = Math.sin(t * 0.06) * 1.5;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.fillRect(-hw, h - 2, w, 4);
+
+  // Back legs
+  ctx.fillStyle = '#3a8a3a';
+  ctx.fillRect(-hw - 4, h - 8, 10, 6);
+  ctx.fillRect(hw - 6,  h - 8, 10, 6);
+
+  // Body
+  ctx.fillStyle = '#50aa50';
+  ctx.fillRect(-hw + 2, 6 + bob, w - 4, h - 12);
+
+  // Belly
+  ctx.fillStyle = '#90dd70';
+  ctx.fillRect(-hw + 5, 10 + bob, w - 10, h - 18);
+
+  // Head
+  ctx.fillStyle = '#50aa50';
+  ctx.fillRect(-hw, bob, w, 10);
+
+  // Bulging eyes
+  ctx.fillStyle = '#90dd70';
+  ctx.fillRect(-hw - 2, -6 + bob, 10, 10);
+  ctx.fillRect(hw - 8,  -6 + bob, 10, 10);
+  ctx.fillStyle = '#111';
+  ctx.fillRect(-hw,     -4 + bob, 5, 5);
+  ctx.fillRect(hw - 6,  -4 + bob, 5, 5);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(-hw,     -4 + bob, 2, 2);
+  ctx.fillRect(hw - 6,  -4 + bob, 2, 2);
+
+  // Smile
+  ctx.fillStyle = '#2a6a2a';
+  ctx.fillRect(-hw + 3, 5 + bob, w - 6, 2);
+
+  ctx.restore();
+}
+
+function drawBearTrader(x, y, w, h) {
+  ctx.save();
+  ctx.translate(x + w / 2, y);
+  const hw = w / 2;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.fillRect(-hw - 1, h - 2, w + 4, 5);
+
+  // Legs
+  ctx.fillStyle = '#6b4423';
+  ctx.fillRect(-hw + 3,  h - 14, 10, 14);
+  ctx.fillRect(hw - 13,  h - 14, 10, 14);
+
+  // Body
+  ctx.fillStyle = '#8b5e3c';
+  ctx.fillRect(-hw, 10, w, h - 20);
+
+  // Belly
+  ctx.fillStyle = '#c4956a';
+  ctx.fillRect(-hw + 6, 14, w - 12, h - 28);
+
+  // Arms
+  ctx.fillStyle = '#8b5e3c';
+  ctx.fillRect(-hw - 4, 12, 8, 18);
+  ctx.fillRect(hw - 4,  12, 8, 18);
+
+  // Satchel
+  ctx.fillStyle = '#a07840';
+  ctx.fillRect(hw - 8,  18, 12, 14);
+  ctx.fillStyle = '#8a6030';
+  ctx.fillRect(hw - 7,  19, 10, 6);
+
+  // Head
+  ctx.fillStyle = '#8b5e3c';
+  ctx.fillRect(-hw + 2, 0, w - 4, 14);
+
+  // Ears
+  ctx.fillStyle = '#7a4c2c';
+  ctx.fillRect(-hw + 2, -6, 8, 8);
+  ctx.fillRect(hw - 10, -6, 8, 8);
+  ctx.fillStyle = '#d4856a';
+  ctx.fillRect(-hw + 4, -4, 4, 4);
+  ctx.fillRect(hw - 8,  -4, 4, 4);
+
+  // Eyes (friendly)
+  ctx.fillStyle = '#222';
+  ctx.fillRect(-hw + 7, 3, 5, 5);
+  ctx.fillRect(hw - 12, 3, 5, 5);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(-hw + 8, 4, 2, 2);
+  ctx.fillRect(hw - 11, 4, 2, 2);
+
+  // Nose
+  ctx.fillStyle = '#4a2810';
+  ctx.fillRect(-3, 9, 6, 4);
+
+  // Smile
+  ctx.strokeStyle = '#5a3010';
+  ctx.lineWidth = 1.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-4, 12);
+  ctx.quadraticCurveTo(0, 15, 4, 12);
+  ctx.stroke();
+
+  // Hat
+  ctx.fillStyle = '#5a3810';
+  ctx.fillRect(-hw, -2, w, 4);
+  ctx.fillRect(-hw + 4, -10, w - 8, 10);
+  ctx.fillStyle = '#8a5830';
+  ctx.fillRect(-hw + 5, -9, 5, 4);
+
+  ctx.restore();
+}
+
+// ─── Draw all NPCs ────────────────────────────────────────────────────────────
+function drawNPCs() {
+  for (const npc of npcs) {
+    const { x, y, w, h, type, facing, aggro, shoutTimer, animTimer } = npc;
+
+    switch (type) {
+      case 'sheryl':       drawSheryl(x, y, w, h, facing, animTimer);        break;
+      case 'hungryNikita': drawHungryNikita(x, y, w, h, facing, animTimer);  break;
+      case 'guard':        drawGuard(x, y, w, h, facing, aggro, shoutTimer); break;
+      case 'killer':       drawKiller(x, y, w, h, facing, aggro);            break;
+      case 'frog':         drawFrog(x, y, w, h, animTimer);                  break;
+      case 'bearTrader':   drawBearTrader(x, y, w, h);                       break;
+    }
+
+    // Name label
+    ctx.font = '9px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const lw = ctx.measureText(npc.label).width;
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(x + w / 2 - lw / 2 - 3, y - 18, lw + 6, 13);
+    ctx.fillStyle = npc.hostile && aggro ? '#ff7070' : '#cccccc';
+    ctx.fillText(npc.label, x + w / 2, y - 12);
+  }
+}
+
+// ─── Draw projectiles ─────────────────────────────────────────────────────────
+function drawProjectiles() {
+  for (const p of projectiles) {
+    // Glow
+    ctx.fillStyle = 'rgba(255,200,0,0.3)';
+    ctx.fillRect(p.x - 3, p.y - 3, p.w + 6, p.h + 6);
+    // Bullet
+    ctx.fillStyle = '#ffd700';
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    // Trail
+    ctx.fillStyle = 'rgba(255,100,0,0.5)';
+    ctx.fillRect(p.x - p.vx * 2, p.y + 1, p.w * 0.6, p.h - 2);
+  }
+}
+
+// ─── Health bar ───────────────────────────────────────────────────────────────
+function drawHealthBar() {
+  const bw = 150, bh = 14, x = 12, y = 12;
+
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(x - 3, y - 3, bw + 6, bh + 6);
+
+  ctx.fillStyle = '#4a0000';
+  ctx.fillRect(x, y, bw, bh);
+
+  const pct   = player.health / player.maxHealth;
+  const color = pct > 0.5 ? '#2ecc71' : pct > 0.25 ? '#f39c12' : '#e74c3c';
+
+  // Flash when invincible
+  if (player.invincibleTimer <= 0 || Math.floor(player.invincibleTimer / 6) % 2 === 0) {
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, Math.max(0, Math.floor(bw * pct)), bh);
+  }
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x, y, bw, bh);
+
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 9px monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`HP  ${player.health} / ${player.maxHealth}`, x + 5, y + bh / 2);
+}
+
+// ─── Game-over overlay ────────────────────────────────────────────────────────
+function drawGameOver() {
+  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.textAlign    = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.font      = 'bold 56px monospace';
+  ctx.fillStyle = '#e74c3c';
+  ctx.fillText('ВЫ ПРОИГРАЛИ', canvas.width / 2, canvas.height / 2 - 34);
+
+  ctx.font      = '18px monospace';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('Enter или клик — начать заново', canvas.width / 2, canvas.height / 2 + 18);
+}
+
 // ─── Render ───────────────────────────────────────────────────────────────────
 function draw() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -587,20 +1215,27 @@ function draw() {
   const room = rooms[currentRoomIndex];
   drawBackground(room);
 
-  // Doors
   if (room.hasDoorLeft)  drawDoor('left');
   if (room.hasDoorRight) drawDoor('right');
 
-  // Platforms (skip index 0 = floor, draw last)
   for (let i = 1; i < room.platforms.length; i++) drawPlatform(room.platforms[i], false);
-  drawPlatform(room.platforms[0], true); // floor on top
+  drawPlatform(room.platforms[0], true);
 
-  // Boxes & statues
   for (const b of room.boxes)   drawBox(b);
   for (const s of room.statues) drawStatue(s);
 
-  drawPlayer();
+  drawNPCs();
+  drawProjectiles();
+
+  // Player flashes while invincible
+  if (player.invincibleTimer <= 0 || Math.floor(player.invincibleTimer / 4) % 2 === 0) {
+    drawPlayer();
+  }
+
+  drawHealthBar();
   drawRoomLabel(room);
+
+  if (gameOver) drawGameOver();
 }
 
 // ─── Game loop ────────────────────────────────────────────────────────────────
@@ -610,4 +1245,6 @@ function loop() {
   requestAnimationFrame(loop);
 }
 
+// ─── Init ─────────────────────────────────────────────────────────────────────
+initRoomNPCs(1);
 requestAnimationFrame(loop);
