@@ -263,10 +263,10 @@ const rooms = [
 
 // ─── Wands ────────────────────────────────────────────────────────────────────
 const WANDS = [
-  { name: 'Палочка (обычная)', cost: 0,   range: 55,  color: '#c8a060', glow: 'rgba(200,160,96,0.5)'  },
-  { name: 'Палочка Серебра',   cost: 25,  range: 75,  color: '#80aaff', glow: 'rgba(128,170,255,0.6)' },
-  { name: 'Палочка Аметиста',  cost: 50,  range: 95,  color: '#cc66ff', glow: 'rgba(204,102,255,0.6)' },
-  { name: 'Палочка Легенды',   cost: 100, range: 120, color: '#ffd700', glow: 'rgba(255,215,0,0.7)'   },
+  { name: 'Палочка (обычная)', cost: 0,   range: 55,  color: '#c8a060', glow: 'rgba(200,160,96,0.5)',  cooldown: 900,  abilityName: 'Ножи вперёд'   },
+  { name: 'Палочка Серебра',   cost: 25,  range: 75,  color: '#80aaff', glow: 'rgba(128,170,255,0.6)', cooldown: 600,  abilityName: 'Вращающийся нож' },
+  { name: 'Палочка Аметиста',  cost: 50,  range: 95,  color: '#cc66ff', glow: 'rgba(204,102,255,0.6)', cooldown: 900,  abilityName: 'Кислотный дождь' },
+  { name: 'Палочка Легенды',   cost: 100, range: 120, color: '#ffd700', glow: 'rgba(255,215,0,0.7)',   cooldown: 1500, abilityName: 'Молния'          },
 ];
 
 // ─── Destructible state (persists across room visits) ────────────────────────
@@ -275,12 +275,12 @@ const roomStatueDestroyed = rooms.map(r => r.statues.map(() => false));
 
 // ─── NPC Config ───────────────────────────────────────────────────────────────
 const NPC_CFG = {
-  sheryl:       { w:30, h:24, damage:15, hostile:true,  ranged:false, aggroRange:200, attackRange:38, attackCooldown:90,  speed:2.5, label:'Шерил'    },
-  hungryNikita: { w:24, h:34, damage:20, hostile:true,  ranged:false, aggroRange:250, attackRange:38, attackCooldown:80,  speed:2.2, label:'Никита'    },
-  guard:        { w:28, h:36, damage:5,  hostile:true,  ranged:false, aggroRange:170, attackRange:42, attackCooldown:120, speed:1.5, label:'Охранник'  },
-  killer:       { w:28, h:36, damage:25, hostile:true,  ranged:true,  aggroRange:320, attackRange:300,attackCooldown:110, speed:0.8, label:'Киллер'    },
-  frog:         { w:26, h:22, damage:0,  hostile:false, ranged:false, aggroRange:0,   attackRange:0,  attackCooldown:0,   speed:0,   label:'Лягушка'   },
-  bearTrader:   { w:36, h:40, damage:0,  hostile:false, ranged:false, aggroRange:0,   attackRange:0,  attackCooldown:0,   speed:0,   label:'Торговец'  },
+  sheryl:       { w:30, h:24, maxHp:1500,     damage:15, hostile:true,  ranged:false, aggroRange:200, attackRange:38, attackCooldown:90,  speed:2.5, label:'Шерил'    },
+  hungryNikita: { w:24, h:34, maxHp:2000,     damage:20, hostile:true,  ranged:false, aggroRange:250, attackRange:38, attackCooldown:80,  speed:2.2, label:'Никита'    },
+  guard:        { w:28, h:36, maxHp:2500,     damage:5,  hostile:true,  ranged:false, aggroRange:170, attackRange:42, attackCooldown:120, speed:1.5, label:'Охранник'  },
+  killer:       { w:28, h:36, maxHp:3500,     damage:25, hostile:true,  ranged:true,  aggroRange:320, attackRange:300,attackCooldown:110, speed:0.8, label:'Киллер'    },
+  frog:         { w:26, h:22, maxHp:500,      damage:0,  hostile:false, ranged:false, aggroRange:0,   attackRange:0,  attackCooldown:0,   speed:0,   label:'Лягушка'   },
+  bearTrader:   { w:36, h:40, maxHp:Infinity, damage:0,  hostile:false, ranged:false, aggroRange:0,   attackRange:0,  attackCooldown:0,   speed:0,   label:'Торговец'  },
 };
 
 // ─── Room NPC definitions ─────────────────────────────────────────────────────
@@ -300,6 +300,8 @@ const ROOM_NPC_DEFS = [
 // ─── NPC state ────────────────────────────────────────────────────────────────
 let npcs        = [];
 let projectiles = [];
+let effects     = [];
+const mouse     = { x: 0, y: 0 };
 
 function createNPC(def) {
   const cfg = NPC_CFG[def.type];
@@ -317,6 +319,9 @@ function createNPC(def) {
     attackCooldown: cfg.attackCooldown,
     speed:          cfg.speed,
     label:          cfg.label,
+    hp:             cfg.maxHp,
+    maxHp:          cfg.maxHp,
+    hitFlash:       0,
     vx:             0,
     attackTimer:    0,
     aggro:          false,
@@ -329,6 +334,7 @@ function createNPC(def) {
 function initRoomNPCs(idx) {
   npcs        = (ROOM_NPC_DEFS[idx] || []).map(createNPC);
   projectiles = [];
+  effects     = [];
 }
 
 // ─── Room state ───────────────────────────────────────────────────────────────
@@ -362,6 +368,8 @@ const player = {
   invincibleTimer: 0,
   water:           0,
   wand:            0,
+  ownedWands:      new Set([0]),
+  cooldowns:       [0, 0, 0, 0],
   attackTimer:     0,
   attackFrame:     0,
   facing:          1,
@@ -381,10 +389,153 @@ function tryOpenShop() {
 
 function buyWand(tier) {
   const wand = WANDS[tier];
+  if (player.ownedWands.has(tier)) {   // already owned — just equip
+    player.wand = tier;
+    shopOpen    = false;
+    return;
+  }
   if (player.water >= wand.cost) {
     player.water -= wand.cost;
-    player.wand   = tier;
-    shopOpen      = false;
+    player.ownedWands.add(tier);
+    player.wand = tier;
+    shopOpen    = false;
+  }
+}
+
+function selectWand(tier) {
+  if (player.ownedWands.has(tier)) player.wand = tier;
+}
+
+// ─── NPC damage ───────────────────────────────────────────────────────────────
+function damageNPC(npc, amount) {
+  if (npc.hp === Infinity) return;
+  npc.hp       = Math.max(0, npc.hp - amount);
+  npc.hitFlash = 10;
+  if (npc.hp <= 0) {
+    const idx = npcs.indexOf(npc);
+    if (idx !== -1) npcs.splice(idx, 1);
+  }
+}
+
+// ─── Abilities ────────────────────────────────────────────────────────────────
+function fireAbility(mx, my) {
+  const tier = player.wand;
+  if (player.cooldowns[tier] > 0) return;
+  player.cooldowns[tier] = WANDS[tier].cooldown;
+  switch (tier) {
+    case 0: fireKnives();            break;
+    case 1: fireOrbit();             break;
+    case 2: fireAcidRain(mx, my);   break;
+    case 3: fireLightning(mx, my);  break;
+  }
+}
+
+function fireKnives() {
+  const pcx = player.x + player.w / 2;
+  const pcy = player.y + player.h / 2;
+  for (let k = -2; k <= 2; k++) {
+    const angle = k * 0.14;
+    const spd   = 10;
+    effects.push({
+      type: 'knife', x: pcx - 9, y: pcy - 3,
+      vx: player.facing * spd * Math.cos(angle),
+      vy: spd * Math.sin(angle),
+      w: 18, h: 6,
+      life: 55, maxLife: 55, damage: 500, hit: false,
+    });
+  }
+}
+
+function fireOrbit() {
+  const old = effects.findIndex(e => e.type === 'orbit');
+  if (old !== -1) effects.splice(old, 1);
+  effects.push({
+    type: 'orbit', angle: 0, radius: 58,
+    life: 600, maxLife: 600, damage: 1000,
+    npcCooldowns: new Map(),
+  });
+}
+
+function fireAcidRain(mx, my) {
+  const drops = [];
+  for (let i = 0; i < 18; i++) {
+    drops.push({
+      x: mx + (Math.random() - 0.5) * 120,
+      y: -20 - Math.random() * 80,
+      speed: 9 + Math.random() * 5,
+    });
+  }
+  effects.push({
+    type: 'rain', cx: mx, width: 120,
+    life: 200, maxLife: 200, damage: 1700,
+    drops, applied: false,
+  });
+}
+
+function fireLightning(mx, my) {
+  let target = null, minDist = Infinity;
+  for (const npc of npcs) {
+    if (!npc.hostile) continue;
+    const d = Math.hypot((npc.x + npc.w / 2) - mx, (npc.y + npc.h / 2) - my);
+    if (d < minDist) { minDist = d; target = npc; }
+  }
+  const tx = target ? target.x + target.w / 2 : mx;
+  const ty = target ? target.y : my;
+  const segs = [{ x: tx, y: -10 }];
+  for (let i = 1; i < 9; i++) {
+    const t  = i / 9;
+    segs.push({ x: tx + (Math.random() - 0.5) * 40 * Math.sin(t * Math.PI), y: -10 + t * (ty + 10) });
+  }
+  segs.push({ x: tx, y: ty });
+  if (target) damageNPC(target, 2500);
+  effects.push({ type: 'lightning', segs, life: 36, maxLife: 36 });
+}
+
+// ─── Update effects ────────────────────────────────────────────────────────────
+function updateEffects() {
+  const pcx = player.x + player.w / 2;
+  const pcy = player.y + player.h / 2;
+
+  for (let i = effects.length - 1; i >= 0; i--) {
+    const e = effects[i];
+    e.life--;
+    if (e.life <= 0) { effects.splice(i, 1); continue; }
+
+    if (e.type === 'knife') {
+      e.x += e.vx; e.y += e.vy;
+      if (!e.hit) {
+        for (const npc of npcs) {
+          if (npc.hostile && overlaps(e, npc)) {
+            damageNPC(npc, e.damage); e.hit = true; e.life = 0; break;
+          }
+        }
+      }
+    }
+
+    if (e.type === 'orbit') {
+      e.angle += 0.09;
+      const kx = pcx + Math.cos(e.angle) * e.radius;
+      const ky = pcy + Math.sin(e.angle) * e.radius;
+      const kb = { x: kx - 10, y: ky - 10, w: 20, h: 20 };
+      for (const npc of [...npcs]) {
+        if (!npc.hostile) continue;
+        const cd = e.npcCooldowns.get(npc) || 0;
+        if (cd > 0) { e.npcCooldowns.set(npc, cd - 1); continue; }
+        if (overlaps(kb, npc)) { damageNPC(npc, e.damage); e.npcCooldowns.set(npc, 60); }
+      }
+    }
+
+    if (e.type === 'rain') {
+      for (const d of e.drops) { d.x += (Math.random() - 0.5) * 0.5; d.y += d.speed; }
+      e.drops = e.drops.filter(d => d.y < canvas.height + 10);
+      if (!e.applied && e.life < e.maxLife - 30) {
+        e.applied = true;
+        for (const npc of [...npcs]) {
+          if (!npc.hostile) continue;
+          if (Math.abs((npc.x + npc.w / 2) - e.cx) < e.width / 2) damageNPC(npc, e.damage);
+        }
+      }
+    }
   }
 }
 
@@ -449,6 +600,10 @@ window.addEventListener('keydown', e => {
   keys[e.code] = true;
   if (e.code === 'KeyE') tryOpenShop();
   if (e.code === 'KeyF') tryAttack();
+  if (e.code === 'Digit1') selectWand(0);
+  if (e.code === 'Digit2') selectWand(1);
+  if (e.code === 'Digit3') selectWand(2);
+  if (e.code === 'Digit4') selectWand(3);
 });
 window.addEventListener('keyup', e => { keys[e.code] = false; });
 
@@ -472,6 +627,17 @@ function makeBtn(label, code, style) {
 makeBtn('◀', 'ArrowLeft',  { bottom: '24px', side: 'left',  sideVal: '24px' });
 makeBtn('▶', 'ArrowRight', { bottom: '24px', side: 'left',  sideVal: '100px' });
 makeBtn('▲', 'Space',      { bottom: '24px', side: 'right', sideVal: '24px' });
+
+// ─── Mouse tracking ───────────────────────────────────────────────────────────
+canvas.addEventListener('mousemove', e => {
+  const r = canvas.getBoundingClientRect();
+  mouse.x = (e.clientX - r.left) * (canvas.width  / r.width);
+  mouse.y = (e.clientY - r.top)  * (canvas.height / r.height);
+});
+canvas.addEventListener('mousedown', e => {
+  if (e.button !== 0) return;
+  if (!gameOver && !shopOpen) fireAbility(mouse.x, mouse.y);
+});
 
 // ─── AABB collision helper ────────────────────────────────────────────────────
 function overlaps(a, b) {
@@ -526,6 +692,8 @@ function restartGame() {
   player.health          = player.maxHealth;
   player.water           = 0;
   player.wand            = 0;
+  player.ownedWands      = new Set([0]);
+  player.cooldowns       = [0, 0, 0, 0];
   player.attackTimer     = 0;
   player.attackFrame     = 0;
   player.facing          = 1;
@@ -550,6 +718,7 @@ function updateNPCs() {
   for (const npc of npcs) {
     npc.attackTimer = Math.max(0, npc.attackTimer - 1);
     npc.shoutTimer  = Math.max(0, npc.shoutTimer  - 1);
+    npc.hitFlash    = Math.max(0, npc.hitFlash    - 1);
     npc.animTimer++;
 
     if (!npc.hostile) {
@@ -631,6 +800,7 @@ function update() {
   player.invincibleTimer = Math.max(0, player.invincibleTimer - 1);
   player.attackTimer     = Math.max(0, player.attackTimer - 1);
   player.attackFrame     = Math.max(0, player.attackFrame - 1);
+  for (let i = 0; i < 4; i++) player.cooldowns[i] = Math.max(0, player.cooldowns[i] - 1);
 
   if (player.vx > 0) player.facing =  1;
   if (player.vx < 0) player.facing = -1;
@@ -686,6 +856,7 @@ function update() {
   }
 
   updateNPCs();
+  updateEffects();
 }
 
 // ─── Draw helpers ─────────────────────────────────────────────────────────────
@@ -1255,6 +1426,27 @@ function drawNPCs() {
       case 'bearTrader':   drawBearTrader(x, y, w, h);                       break;
     }
 
+    // Hit flash overlay
+    if (npc.hitFlash > 0) {
+      ctx.save();
+      ctx.globalAlpha = npc.hitFlash / 10 * 0.65;
+      ctx.fillStyle = '#ff2222';
+      ctx.fillRect(npc.x, npc.y, npc.w, npc.h);
+      ctx.restore();
+    }
+
+    // HP bar (hostile only, finite HP)
+    if (npc.hostile && npc.maxHp !== Infinity) {
+      const bw  = npc.w + 10;
+      const bx  = npc.x - 5;
+      const by  = npc.y - 7;
+      const pct = npc.hp / npc.maxHp;
+      ctx.fillStyle = '#300';
+      ctx.fillRect(bx, by, bw, 4);
+      ctx.fillStyle = pct > 0.5 ? '#0d0' : pct > 0.25 ? '#fa0' : '#d00';
+      ctx.fillRect(bx, by, Math.floor(bw * pct), 4);
+    }
+
     // Name label
     ctx.font = '9px monospace';
     ctx.textAlign = 'center';
@@ -1296,53 +1488,92 @@ function drawProjectiles() {
   }
 }
 
-// ─── HUD (HP + Water + Wand) ──────────────────────────────────────────────────
+// ─── HUD (HP + Water + Wand slots + Cooldown) ────────────────────────────────
 function drawHUD() {
-  const bw = 160, bh = 14, x = 12, y = 12;
-  const wand = WANDS[player.wand];
+  const bw = 168, bh = 14, x = 12, y = 12;
+  const slotH = 22, slotGap = 3;
+  const totalH = bh * 2 + 8 + slotH * 4 + slotGap * 3 + 14;
 
-  // Shared background
-  ctx.fillStyle = 'rgba(0,0,0,0.62)';
-  ctx.fillRect(x - 3, y - 3, bw + 6, bh * 2 + 22);
+  // Background
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.fillRect(x - 3, y - 3, bw + 6, totalH);
 
-  // ── HP bar ────────────────────────────────────────────────────────────────
+  // ── HP bar ──────────────────────────────────────────────────────────────
   ctx.fillStyle = '#4a0000';
   ctx.fillRect(x, y, bw, bh);
-  const pct   = player.health / player.maxHealth;
-  const hpCol = pct > 0.5 ? '#2ecc71' : pct > 0.25 ? '#f39c12' : '#e74c3c';
+  const hpPct = player.health / player.maxHealth;
+  const hpCol = hpPct > 0.5 ? '#2ecc71' : hpPct > 0.25 ? '#f39c12' : '#e74c3c';
   if (player.invincibleTimer <= 0 || Math.floor(player.invincibleTimer / 6) % 2 === 0) {
     ctx.fillStyle = hpCol;
-    ctx.fillRect(x, y, Math.max(0, Math.floor(bw * pct)), bh);
+    ctx.fillRect(x, y, Math.max(0, Math.floor(bw * hpPct)), bh);
   }
-  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-  ctx.lineWidth   = 1;
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1;
   ctx.strokeRect(x, y, bw, bh);
-  ctx.fillStyle   = '#fff';
-  ctx.font        = 'bold 9px monospace';
-  ctx.textAlign   = 'left';
-  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 9px monospace';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
   ctx.fillText(`HP  ${player.health} / ${player.maxHealth}`, x + 5, y + bh / 2);
 
-  // ── Water count ───────────────────────────────────────────────────────────
+  // ── Water ──────────────────────────────────────────────────────────────
   const wy = y + bh + 4;
-  ctx.fillStyle = '#00263a';
-  ctx.fillRect(x, wy, bw, bh);
-  ctx.strokeStyle = 'rgba(128,200,255,0.4)';
-  ctx.strokeRect(x, wy, bw, bh);
-  ctx.fillStyle   = '#80ccff';
-  ctx.font        = 'bold 9px monospace';
-  ctx.textAlign   = 'left';
+  ctx.fillStyle = '#00263a'; ctx.fillRect(x, wy, bw, bh);
+  ctx.strokeStyle = 'rgba(128,200,255,0.4)'; ctx.strokeRect(x, wy, bw, bh);
+  ctx.fillStyle = '#80ccff'; ctx.font = 'bold 9px monospace';
   ctx.textBaseline = 'middle';
   ctx.fillText(`~  ВОДА  ${player.water}`, x + 5, wy + bh / 2);
 
-  // ── Wand indicator ────────────────────────────────────────────────────────
-  const qy = wy + bh + 4;
-  ctx.fillStyle = wand.color;
-  ctx.fillRect(x, qy, 8, 8);
-  ctx.fillStyle   = '#ccc';
-  ctx.font        = '8px monospace';
-  ctx.textBaseline = 'top';
-  ctx.fillText(wand.name, x + 12, qy);
+  // ── Wand slots ─────────────────────────────────────────────────────────
+  const sy0 = wy + bh + 8;
+  WANDS.forEach((wand, i) => {
+    const sy      = sy0 + i * (slotH + slotGap);
+    const active  = player.wand === i;
+    const owned   = player.ownedWands.has(i);
+    const cd      = player.cooldowns[i];
+    const cdPct   = cd / wand.cooldown;
+
+    // Slot background
+    ctx.fillStyle = active ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.3)';
+    ctx.fillRect(x, sy, bw, slotH);
+    if (active) {
+      ctx.strokeStyle = wand.color; ctx.lineWidth = 1;
+      ctx.strokeRect(x, sy, bw, slotH);
+    }
+
+    if (!owned) {
+      // Locked slot
+      ctx.fillStyle = '#444'; ctx.font = '9px monospace';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`[${i+1}] ${wand.name}`, x + 6, sy + slotH / 2);
+      ctx.fillStyle = '#666'; ctx.textAlign = 'right';
+      ctx.fillText(`~ ${wand.cost}`, x + bw - 4, sy + slotH / 2);
+      ctx.textAlign = 'left';
+      return;
+    }
+
+    // Key + colour dot + name
+    ctx.fillStyle = '#888'; ctx.font = '9px monospace'; ctx.textBaseline = 'middle';
+    ctx.fillText(`[${i+1}]`, x + 4, sy + slotH / 2);
+    ctx.fillStyle = wand.color;
+    ctx.fillRect(x + 24, sy + 5, 8, 8);
+    ctx.fillStyle = active ? '#fff' : '#aaa'; ctx.font = '9px monospace';
+    ctx.fillText(wand.name, x + 36, sy + slotH / 2);
+
+    // Cooldown bar (right portion)
+    if (cd > 0) {
+      ctx.fillStyle = '#222';
+      ctx.fillRect(x + bw - 46, sy + 4, 42, 6);
+      ctx.fillStyle = '#cc6600';
+      ctx.fillRect(x + bw - 46, sy + 4, Math.floor(42 * (1 - cdPct)), 6);
+      ctx.fillStyle = '#888'; ctx.font = '7px monospace'; ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${(cd / 60).toFixed(0)}с`, x + bw - 3, sy + 7);
+      ctx.textAlign = 'left';
+    } else {
+      ctx.fillStyle = '#55ff55'; ctx.font = 'bold 8px monospace';
+      ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      ctx.fillText('ЛКМ', x + bw - 4, sy + slotH / 2);
+      ctx.textAlign = 'left';
+    }
+  });
 }
 
 // ─── Shop overlay ─────────────────────────────────────────────────────────────
@@ -1374,13 +1605,14 @@ function drawShop() {
   // Items
   WANDS.forEach((wand, i) => {
     const iy     = my + 36 + i * 44;
-    const owned  = player.wand === i;
+    const owned  = player.ownedWands.has(i);
+    const active = player.wand === i;
     const afford = player.water >= wand.cost;
 
     // Row background
-    ctx.fillStyle = owned ? 'rgba(139,94,60,0.35)' : 'rgba(255,255,255,0.04)';
+    ctx.fillStyle = active ? 'rgba(139,94,60,0.35)' : 'rgba(255,255,255,0.04)';
     ctx.fillRect(mx + 8, iy, mw - 16, 38);
-    if (owned) {
+    if (active) {
       ctx.strokeStyle = 'rgba(255,215,0,0.55)';
       ctx.lineWidth   = 1;
       ctx.strokeRect(mx + 8, iy, mw - 16, 38);
@@ -1398,23 +1630,21 @@ function drawShop() {
     ctx.fillRect(mx + 34, iy + 12, 12, 12);
 
     // Name
-    ctx.fillStyle = (afford || wand.cost === 0) ? '#eee' : '#555';
+    ctx.fillStyle = owned || afford ? '#eee' : '#555';
     ctx.font      = '11px monospace';
     ctx.fillText(wand.name, mx + 54, iy + 19);
 
-    // Price (right side)
+    // Price / status (right side)
     ctx.textAlign = 'right';
-    if (wand.cost === 0) {
+    if (owned) {
+      ctx.fillStyle = '#ffd700';
+      ctx.fillText(active ? '[ЭКИПИРОВАНА]' : '[КУПЛЕНА]', mx + mw - 12, iy + 19);
+    } else if (wand.cost === 0) {
       ctx.fillStyle = '#66cc66';
       ctx.fillText('БЕСПЛАТНО', mx + mw - 12, iy + 19);
     } else {
       ctx.fillStyle = afford ? '#60bbff' : '#884444';
       ctx.fillText(`~ ${wand.cost}`, mx + mw - 12, iy + 19);
-    }
-
-    if (owned) {
-      ctx.fillStyle = '#ffd700';
-      ctx.fillText('[ТЕК]', mx + mw - 76, iy + 19);
     }
   });
 
@@ -1427,6 +1657,120 @@ function drawShop() {
   ctx.fillStyle = '#555';
   ctx.textAlign = 'right';
   ctx.fillText('1–4 купить  |  Esc закрыть', mx + mw - 12, my + mh - 8);
+}
+
+// ─── Draw effects ─────────────────────────────────────────────────────────────
+function drawEffects() {
+  const pcx = player.x + player.w / 2;
+  const pcy = player.y + player.h / 2;
+
+  for (const e of effects) {
+    const alpha = Math.min(1, e.life / Math.max(1, e.maxLife * 0.4));
+
+    // ── Knife ──────────────────────────────────────────────────────────────
+    if (e.type === 'knife') {
+      ctx.save();
+      ctx.globalAlpha = 0.92;
+      ctx.translate(e.x + e.w / 2, e.y + e.h / 2);
+      ctx.rotate(Math.atan2(e.vy, e.vx));
+      ctx.fillStyle = '#ffe066';
+      ctx.fillRect(-e.w / 2, -e.h / 2, e.w, e.h);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(-e.w / 2, -1, e.w * 0.65, 2);
+      // Handle
+      ctx.fillStyle = '#8b5e3c';
+      ctx.fillRect(e.w / 2 - 5, -e.h / 2, 5, e.h);
+      ctx.restore();
+    }
+
+    // ── Orbit ──────────────────────────────────────────────────────────────
+    if (e.type === 'orbit') {
+      const kx = pcx + Math.cos(e.angle) * e.radius;
+      const ky = pcy + Math.sin(e.angle) * e.radius;
+      // Dashed orbit ring
+      ctx.save();
+      ctx.strokeStyle = 'rgba(128,170,255,0.18)';
+      ctx.lineWidth = 1; ctx.setLineDash([5, 5]);
+      ctx.beginPath(); ctx.arc(pcx, pcy, e.radius, 0, Math.PI * 2);
+      ctx.stroke(); ctx.setLineDash([]);
+      // Glow halo
+      ctx.fillStyle = 'rgba(128,170,255,0.25)';
+      ctx.beginPath(); ctx.arc(kx, ky, 14, 0, Math.PI * 2); ctx.fill();
+      // Knife blade
+      ctx.translate(kx, ky);
+      ctx.rotate(e.angle + Math.PI / 2);
+      ctx.fillStyle = '#80aaff';
+      ctx.fillRect(-3, -14, 6, 28);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(-2, -13, 3, 7);
+      // Remaining time arc
+      const lifeArc = (e.life / e.maxLife) * Math.PI * 2;
+      ctx.setTransform(1,0,0,1,0,0);
+      ctx.strokeStyle = 'rgba(128,170,255,0.5)';
+      ctx.lineWidth = 2; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(pcx, pcy, e.radius + 6, -Math.PI / 2, -Math.PI / 2 + lifeArc);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // ── Acid rain ──────────────────────────────────────────────────────────
+    if (e.type === 'rain') {
+      ctx.save();
+      // Target column tint
+      const colAlpha = Math.min(0.28, e.life / e.maxLife * 0.4);
+      ctx.fillStyle = `rgba(80,220,40,${colAlpha})`;
+      ctx.fillRect(e.cx - e.width / 2, 0, e.width, canvas.height);
+      // Droplets
+      for (const d of e.drops) {
+        const a = Math.min(0.9, 1 - d.y / canvas.height * 0.3);
+        ctx.globalAlpha = a;
+        ctx.fillStyle = '#66ff44';
+        ctx.fillRect(d.x - 2, d.y, 4, 14);
+        // Splat at bottom
+        if (d.y > FLOOR_Y - 10) {
+          ctx.fillStyle = 'rgba(80,220,40,0.5)';
+          ctx.fillRect(d.x - 5, FLOOR_Y - 4, 10, 4);
+        }
+      }
+      ctx.globalAlpha = 1;
+      // Area border
+      ctx.strokeStyle = 'rgba(80,220,40,0.5)';
+      ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+      ctx.strokeRect(e.cx - e.width / 2, 0, e.width, canvas.height);
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // ── Lightning ──────────────────────────────────────────────────────────
+    if (e.type === 'lightning') {
+      const a = e.life / e.maxLife;
+      ctx.save();
+      ctx.globalAlpha = a;
+      // Outer glow
+      ctx.strokeStyle = 'rgba(160,180,255,0.4)';
+      ctx.lineWidth = 8; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.beginPath();
+      e.segs.forEach((s, i) => i === 0 ? ctx.moveTo(s.x, s.y) : ctx.lineTo(s.x, s.y));
+      ctx.stroke();
+      // Core
+      ctx.strokeStyle = '#cce0ff'; ctx.lineWidth = 3;
+      ctx.beginPath();
+      e.segs.forEach((s, i) => i === 0 ? ctx.moveTo(s.x, s.y) : ctx.lineTo(s.x, s.y));
+      ctx.stroke();
+      // Bright center
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      e.segs.forEach((s, i) => i === 0 ? ctx.moveTo(s.x, s.y) : ctx.lineTo(s.x, s.y));
+      ctx.stroke();
+      // Impact flash
+      if (a > 0.6) {
+        const last = e.segs[e.segs.length - 1];
+        ctx.fillStyle = `rgba(200,220,255,${(a - 0.6) * 1.5})`;
+        ctx.beginPath(); ctx.arc(last.x, last.y, 18, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
 }
 
 // ─── Game-over overlay ────────────────────────────────────────────────────────
@@ -1462,6 +1806,7 @@ function draw() {
   room.boxes.forEach((b, i)   => { if (!roomBoxDestroyed[currentRoomIndex][i])    drawBox(b);    });
   room.statues.forEach((s, i) => { if (!roomStatueDestroyed[currentRoomIndex][i]) drawStatue(s); });
 
+  drawEffects();
   drawNPCs();
   drawProjectiles();
 
