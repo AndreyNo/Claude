@@ -1,0 +1,20 @@
+[
+  {
+    "name": "Пример спектакля 1",
+    "url": "https://www.ticketmaster.com/event/example1",
+    "keywords": ["available", "buy", "купить", "в наличии"],
+    "sold_out_keywords": ["sold out", "нет билетов", "распродано"]
+  },
+  {
+    "name": "Пример концерта 2",
+    "url": "https://kassir.ru/example2",
+    "keywords": ["купить", "в наличии", "buy now"],
+    "sold_out_keywords": ["нет билетов", "sold out", "распродано"]
+  },
+  {
+    "name": "Пример мероприятия 3",
+    "url": "https://afisha.ru/example3",
+    "keywords": ["купить билет", "available"],
+    "sold_out_keywords": ["нет в продаже", "sold out"]
+  }
+]
